@@ -1,1 +1,1 @@
-# DIY-Evaporative-Humidifier-CPS
+# Smart-Humidifier-CPS
