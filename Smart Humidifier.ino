@@ -1,3 +1,4 @@
+// Version 0.3
 #include <Wire.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
