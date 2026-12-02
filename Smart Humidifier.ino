@@ -1,4 +1,4 @@
-// Version 0.6 working fan pwm control & buzzer
+// Version 0.7: working fan and pwm control, Buzzer, split info screens & STANDBY MODE
 #include <Wire.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
@@ -20,26 +20,38 @@ const int buttonPin = 4;       // D4 (PB10) - Tactile button (Active LOW to GND)
 const int passiveBuzzer = 7;   // D7 (PA21) - Buzzer
 const int fanPin = A4;         // A4 (PA05) - Fan PWM control
 
-bool lastButtonState = HIGH;
+// --- UI SCREEN & STANDBY STATE ---
+int currentScreen = 0;
+const int totalScreens = 3;
+bool isStandby = false;
+
+// Button debounce & short/long press tracking
+bool lastRawButtonState = HIGH;
+bool debouncedButtonState = HIGH;
+unsigned long lastDebounceTime = 0;
+const unsigned long debounceDelay = 40;
+unsigned long buttonPressStart = 0;
+bool longPressHandled = false;
 
 // Paced & smoothed potentiometer variables
 float smoothedPot = 0.0;
 int lastPotValue = 0;
 int lastTargetHumidity = -1;
 unsigned long lastPotSample = 0;
-const unsigned long potSampleInterval = 50; // Sample knob every 50 ms for smooth glide
+const unsigned long potSampleInterval = 50;
 
 // Knob settle-timer variables
 unsigned long lastKnobMoveTime = 0;
-const unsigned long knobSettleDelay = 1000; // Wait 1.0 s after turning stops before beeping
+const unsigned long knobSettleDelay = 1000;
 bool knobPendingChirp = false;
 
 // Cached sensor readings
 float currentHumidity = 0.0;
 float currentTemperature = 0.0;
+int currentFanPWM = 0;
 
 unsigned long lastSensorUpdate = 0;
-const unsigned long sensorInterval = 1000; // Read DHT11 once per second
+const unsigned long sensorInterval = 1000;
 
 void setup() {
   Serial.begin(9600);
@@ -54,7 +66,7 @@ void setup() {
   pinMode(passiveBuzzer, OUTPUT);
   pinMode(fanPin, OUTPUT);
 
-  // Initialize baseline smoothed knob reading so it doesn't chirp on boot
+  // Initialize baseline knob reading
   int initialRead = analogRead(potPin);
   smoothedPot = initialRead;
   lastPotValue = initialRead;
@@ -74,25 +86,78 @@ void loop() {
   unsigned long now = millis();
   bool forceDisplayUpdate = false;
 
-  // 1. Instant Button Check (Active LOW)
-  bool currentButtonState = digitalRead(buttonPin);
-  if (currentButtonState == LOW && lastButtonState == HIGH) {
-    tone(passiveBuzzer, 2000, 100);
-    Serial.println(F("Button pressed!"));
+  // 1. Debounced Button Check (Short Press = Next Screen | Hold 1.5s = Standby)
+  bool reading = digitalRead(buttonPin);
+  if (reading != lastRawButtonState) {
+    lastDebounceTime = now;
   }
-  lastButtonState = currentButtonState;
+
+  if ((now - lastDebounceTime) > debounceDelay) {
+    if (reading != debouncedButtonState) {
+      debouncedButtonState = reading;
+
+      if (debouncedButtonState == LOW) {
+        buttonPressStart = now;
+        longPressHandled = false;
+      } else if (!longPressHandled) {
+        if (isStandby) {
+          // Wake up from Standby on short press
+          isStandby = false;
+          display.ssd1306_command(SSD1306_DISPLAYON);
+          tone(passiveBuzzer, 2500, 100);
+          forceDisplayUpdate = true;
+        } else {
+          // Cycle to next OLED screen
+          currentScreen = (currentScreen + 1) % totalScreens;
+          tone(passiveBuzzer, 2000, 80);
+          forceDisplayUpdate = true;
+        }
+      }
+    }
+  }
+  lastRawButtonState = reading;
+
+  // Check for 1.5s Long Press to toggle Standby Mode
+  if (debouncedButtonState == LOW && !longPressHandled && (now - buttonPressStart >= 1500)) {
+    longPressHandled = true;
+    isStandby = !isStandby;
+
+    if (isStandby) {
+      currentFanPWM = 0;
+      analogWrite(fanPin, 0);
+      knobPendingChirp = false;
+      tone(passiveBuzzer, 1200, 150);
+
+      display.clearDisplay();
+      display.setTextSize(1);
+      display.setCursor(18, 28);
+      display.println(F("STANDBY MODE..."));
+      display.display();
+      delay(700);
+      display.ssd1306_command(SSD1306_DISPLAYOFF); // Powers down OLED pixels
+    } else {
+      display.ssd1306_command(SSD1306_DISPLAYON);
+      tone(passiveBuzzer, 2500, 150);
+      forceDisplayUpdate = true;
+    }
+  }
+
+  // If in Standby Mode, keep knob baseline synced silently and skip active control
+  if (isStandby) {
+    smoothedPot = analogRead(potPin);
+    lastPotValue = (int)round(smoothedPot);
+    lastTargetHumidity = constrain(map(lastPotValue, 0, 1015, 30, 70), 30, 70);
+    return;
+  }
 
   // 2. Paced & Smoothed B10K Knob Check
   if (now - lastPotSample >= potSampleInterval) {
     lastPotSample = now;
 
     int rawPot = analogRead(potPin);
-    smoothedPot = (0.25 * rawPot) + (0.75 * smoothedPot); // Smooths rapid jumps
+    smoothedPot = (0.25 * rawPot) + (0.75 * smoothedPot);
     int potValue = (int)round(smoothedPot);
-    // Faster B10K (Unused)
-    //int targetHumidity = constrain(map(potValue, 0, 1015, 30, 70), 30, 70);
-    int targetHumidity = constrain(map(potValue, 0, 1015, 15, 35) * 2, 30, 70);
-
+    int targetHumidity = constrain(map(potValue, 0, 1015, 30, 70), 30, 70);
 
     if (targetHumidity != lastTargetHumidity && abs(potValue - lastPotValue) >= 22) {
       lastTargetHumidity = targetHumidity;
@@ -103,7 +168,7 @@ void loop() {
     }
   }
 
-  // 3. Fire ONE chirp once the knob has stayed still for 1 second
+  // 3. Fire ONE chirp once the knob stops moving for 1 second
   if (knobPendingChirp && (now - lastKnobMoveTime >= knobSettleDelay)) {
     knobPendingChirp = false;
     tone(passiveBuzzer, 5000, 100);
@@ -124,37 +189,68 @@ void loop() {
     forceDisplayUpdate = true;
   }
 
-  // 5. Update Fan PWM & OLED Display
+  // 5. Update Fan PWM & Active OLED Page
   if (forceDisplayUpdate) {
-    int fanSpeedPWM = 0;
+    currentFanPWM = 0;
     if (currentHumidity > 0.0 && currentHumidity < lastTargetHumidity) {
-      fanSpeedPWM = map(lastTargetHumidity - currentHumidity, 0, 40, 100, 255);
-      fanSpeedPWM = constrain(fanSpeedPWM, 0, 255);
+      currentFanPWM = map(lastTargetHumidity - currentHumidity, 0, 40, 100, 255);
+      currentFanPWM = constrain(currentFanPWM, 0, 255);
     }
+    analogWrite(fanPin, currentFanPWM);
 
-    analogWrite(fanPin, fanSpeedPWM);
+    renderOLED();
+  }
+}
 
-    display.clearDisplay();
-    display.setCursor(0, 0);
-    display.setTextSize(1);
+void renderOLED() {
+  display.clearDisplay();
+  display.setTextSize(1);
+  display.setTextColor(SSD1306_WHITE);
+  display.setCursor(0, 0);
 
-    display.print(F("Temp: "));
-    display.print(currentTemperature, 1);
-    display.println(F(" C"));
-
-    display.print(F("Hum:  "));
+  if (currentScreen == 0) {
+    // --- PAGE 1: MAIN HUMIDITY CONTROL ---
+    display.println(F("HUMIDIFIER      [1/3]"));
+    display.println(F("---------------------"));
+    display.print(F("Room Hum: "));
     display.print(currentHumidity, 1);
     display.println(F(" %"));
 
-    display.println(F("--------------------"));
+    display.print(F("Room Temp: "));
+    display.print(currentTemperature, 1);
+    display.println(F(" C"));
 
-    display.print(F("Humidity set at "));
+    display.println(F("---------------------"));
+    display.print(F("Set Humidity: "));
     display.print(lastTargetHumidity);
     display.println(F(" %"));
 
-    display.print(F("Fan PWM: "));
-    display.println(fanSpeedPWM);
+  } else if (currentScreen == 1) {
+    // --- PAGE 2: TANK SENSORS (READY FOR TOMORROW'S RESISTORS) ---
+    display.println(F("TANK SENSORS    [2/3]"));
+    display.println(F("---------------------"));
+    display.println(F("Water Lvl: Pending"));
+    display.println(F("Water Tmp: Pending"));
+    display.println();
+    display.println(F("Add 1k/2k & 4.7k R"));
 
-    display.display();
+  } else if (currentScreen == 2) {
+    // --- PAGE 3: SYSTEM & HARDWARE DEBUG ---
+    display.println(F("SYSTEM INFO     [3/3]"));
+    display.println(F("---------------------"));
+    display.print(F("Fan PWM:   "));
+    display.print(currentFanPWM);
+    display.println(F(" / 255"));
+
+    display.print(F("Knob ADC:  "));
+    display.println(lastPotValue);
+
+    display.print(F("Uptime:    "));
+    display.print(millis() / 1000);
+    display.println(F(" s"));
+
+    display.println(F("Hold D4 1.5s: Standby"));
   }
+
+  display.display();
 }
