@@ -4,7 +4,7 @@
 #include <Adafruit_SSD1306.h>
 #include <DHT.h>
 
-// --- OLED SETUP ---
+// --- OLED SCREEN SETUP ---
 #define SCREEN_WIDTH 128
 #define SCREEN_HEIGHT 64
 #define OLED_RESET    -1
@@ -40,7 +40,7 @@ void setup() {
   pinMode(passiveBuzzer, OUTPUT);
   pinMode(fanPin, OUTPUT);
 
-  // Splash screen test
+  // Boot screen test
   display.clearDisplay();
   display.setTextSize(1);
   display.setTextColor(SSD1306_WHITE);
@@ -57,7 +57,7 @@ void loop() {
   float temperature = dht.readTemperature();
   int potValue = analogRead(potPin);                     // Reads 0 to 1023
   
-  // Map potentiometer range to a target humidity setpoint (30% to 70%)
+  // Map potentiometer range to a target humidity setpoint (30% - 70%)
   int targetHumidity = map(potValue, 0, 1023, 30, 70);
 
   // Simple reactive control logic: turn fan up if current humidity is below target
@@ -75,7 +75,7 @@ void loop() {
     temperature = 0.0;
   }
 
-  // 2. Actuation
+  // 2. Actuation PWM Fan control
   analogWrite(fanPin, fanSpeedPWM); 
 
   if (buttonPressed) {
