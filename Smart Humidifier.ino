@@ -1,4 +1,4 @@
-// Version 0.7: working fan and pwm control, Buzzer, split info screens & STANDBY MODE
+// Version 0.81 Standby mode updates
 #include <Wire.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
@@ -19,6 +19,11 @@ const int potPin = A0;         // A0 (PA02) - B10K Potentiometer wiper
 const int buttonPin = 4;       // D4 (PB10) - Tactile button (Active LOW to GND)
 const int passiveBuzzer = 7;   // D7 (PA21) - Buzzer
 const int fanPin = A4;         // A4 (PA05) - Fan PWM control
+
+// --- STATUS LED PINS (via 220-330 ohm resistors to GND) ---
+const int greenLedPin = 1;     // D1 (PA23) - PWM fan actively running
+const int blueLedPin = 3;      // D3 (PA11) - Target humidity reached
+const int redLedPin = 5;       // D5 (PB11) - Low water warning (HC-SR04 tomorrow)
 
 // --- UI SCREEN & STANDBY STATE ---
 int currentScreen = 0;
@@ -49,6 +54,7 @@ bool knobPendingChirp = false;
 float currentHumidity = 0.0;
 float currentTemperature = 0.0;
 int currentFanPWM = 0;
+bool lowWaterAlert = false;    // Will be driven by HC-SR04 tomorrow
 
 unsigned long lastSensorUpdate = 0;
 const unsigned long sensorInterval = 1000;
@@ -66,6 +72,10 @@ void setup() {
   pinMode(passiveBuzzer, OUTPUT);
   pinMode(fanPin, OUTPUT);
 
+  pinMode(greenLedPin, OUTPUT);
+  pinMode(blueLedPin, OUTPUT);
+  pinMode(redLedPin, OUTPUT);
+
   // Initialize baseline knob reading
   int initialRead = analogRead(potPin);
   smoothedPot = initialRead;
@@ -79,7 +89,12 @@ void setup() {
   display.println(F("Smart Humidifier"));
   display.println(F("System Ready..."));
   display.display();
-  delay(1500);
+
+  // Sequential LED self-test on boot
+  digitalWrite(greenLedPin, HIGH); delay(200); digitalWrite(greenLedPin, LOW);
+  digitalWrite(blueLedPin, HIGH);  delay(200); digitalWrite(blueLedPin, LOW);
+  digitalWrite(redLedPin, HIGH);   delay(200); digitalWrite(redLedPin, LOW);
+  delay(900);
 }
 
 void loop() {
@@ -101,13 +116,11 @@ void loop() {
         longPressHandled = false;
       } else if (!longPressHandled) {
         if (isStandby) {
-          // Wake up from Standby on short press
           isStandby = false;
           display.ssd1306_command(SSD1306_DISPLAYON);
           tone(passiveBuzzer, 2500, 100);
           forceDisplayUpdate = true;
         } else {
-          // Cycle to next OLED screen
           currentScreen = (currentScreen + 1) % totalScreens;
           tone(passiveBuzzer, 2000, 80);
           forceDisplayUpdate = true;
@@ -126,6 +139,12 @@ void loop() {
       currentFanPWM = 0;
       analogWrite(fanPin, 0);
       knobPendingChirp = false;
+
+      // Turn off all status LEDs in Standby
+      digitalWrite(greenLedPin, LOW);
+      digitalWrite(blueLedPin, LOW);
+      digitalWrite(redLedPin, LOW);
+
       tone(passiveBuzzer, 1200, 150);
 
       display.clearDisplay();
@@ -134,7 +153,7 @@ void loop() {
       display.println(F("STANDBY MODE..."));
       display.display();
       delay(700);
-      display.ssd1306_command(SSD1306_DISPLAYOFF); // Powers down OLED pixels
+      display.ssd1306_command(SSD1306_DISPLAYOFF);
     } else {
       display.ssd1306_command(SSD1306_DISPLAYON);
       tone(passiveBuzzer, 2500, 150);
@@ -189,7 +208,7 @@ void loop() {
     forceDisplayUpdate = true;
   }
 
-  // 5. Update Fan PWM & Active OLED Page
+  // 5. Update Fan PWM, Status LEDs & Active OLED Page
   if (forceDisplayUpdate) {
     currentFanPWM = 0;
     if (currentHumidity > 0.0 && currentHumidity < lastTargetHumidity) {
@@ -197,6 +216,14 @@ void loop() {
       currentFanPWM = constrain(currentFanPWM, 0, 255);
     }
     analogWrite(fanPin, currentFanPWM);
+
+    // Update Status LEDs
+    bool fanRunning = (currentFanPWM > 0);
+    bool targetReached = (currentHumidity > 0.0 && currentHumidity >= lastTargetHumidity);
+
+    digitalWrite(greenLedPin, fanRunning ? HIGH : LOW);
+    digitalWrite(blueLedPin, targetReached ? HIGH : LOW);
+    digitalWrite(redLedPin, lowWaterAlert ? HIGH : LOW);
 
     renderOLED();
   }
