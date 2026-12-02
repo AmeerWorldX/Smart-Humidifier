@@ -1,4 +1,4 @@
-// Version 0.3
+// Version 0.5 - Working fan & B10K Knob
 #include <Wire.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
@@ -19,7 +19,7 @@ const int potPin = A0;      // B10K Potentiometer wiper connected to A0
 const int buttonPin = 4;    // Tactile button connected to Pin ~4
 const int activeBuzzer = 6; // Active buzzer pin
 const int passiveBuzzer = 7;// Passive buzzer pin
-const int fanPin = 5;       // Fan PWM pin
+const int fanPin = A4;      // Fan PWM pin (Matches your A4 wiring)
 
 void setup() {
   Serial.begin(9600);
