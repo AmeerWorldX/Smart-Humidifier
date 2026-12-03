@@ -1,8 +1,10 @@
-// Version 0.81 Standby mode updates
+// Version 0.88 - Working tank water temperture sensor
 #include <Wire.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
 #include <DHT.h>
+#include <OneWire.h>
+#include <DallasTemperature.h>
 
 // --- OLED SCREEN SETUP ---
 #define SCREEN_WIDTH 128
@@ -11,7 +13,7 @@
 Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, OLED_RESET);
 
 // --- SENSOR & PIN SETUP ---
-#define DHTPIN 0            // D0 (PA22) - DHT11 data line
+#define DHTPIN 0               // D0 (PA22) - DHT11 data line
 #define DHTTYPE DHT11
 DHT dht(DHTPIN, DHTTYPE);
 
@@ -19,11 +21,16 @@ const int potPin = A0;         // A0 (PA02) - B10K Potentiometer wiper
 const int buttonPin = 4;       // D4 (PB10) - Tactile button (Active LOW to GND)
 const int passiveBuzzer = 7;   // D7 (PA21) - Buzzer
 const int fanPin = A4;         // A4 (PA05) - Fan PWM control
+const int tankTemp = 2;        // D2 (PA10) - DS18B20 Water Temperature Sensor
+
+// --- DS18B20 1-WIRE SETUP ---
+OneWire oneWire(tankTemp);
+DallasTemperature waterSensor(&oneWire);
 
 // --- STATUS LED PINS (via 220-330 ohm resistors to GND) ---
 const int greenLedPin = 1;     // D1 (PA23) - PWM fan actively running
 const int blueLedPin = 3;      // D3 (PA11) - Target humidity reached
-const int redLedPin = 5;       // D5 (PB11) - Low water warning (HC-SR04 tomorrow)
+const int redLedPin = 5;       // D5 (PB11) - Low water warning (HC-SR04 next)
 
 // --- UI SCREEN & STANDBY STATE ---
 int currentScreen = 0;
@@ -53,8 +60,9 @@ bool knobPendingChirp = false;
 // Cached sensor readings
 float currentHumidity = 0.0;
 float currentTemperature = 0.0;
+float currentWaterTemp = DEVICE_DISCONNECTED_C;
 int currentFanPWM = 0;
-bool lowWaterAlert = false;    // Will be driven by HC-SR04 tomorrow
+bool lowWaterAlert = false;    // Will be driven by HC-SR04 next
 
 unsigned long lastSensorUpdate = 0;
 const unsigned long sensorInterval = 1000;
@@ -62,6 +70,11 @@ const unsigned long sensorInterval = 1000;
 void setup() {
   Serial.begin(9600);
   dht.begin();
+
+  // Start DS18B20 in non-blocking mode and trigger first conversion
+  waterSensor.begin();
+  waterSensor.setWaitForConversion(false);
+  waterSensor.requestTemperatures();
 
   if (!display.begin(SSD1306_SWITCHCAPVCC, 0x3C)) {
     Serial.println(F("SSD1306 allocation failed"));
@@ -195,16 +208,27 @@ void loop() {
     Serial.println(lastTargetHumidity);
   }
 
-  // 4. Periodic DHT11 Read
+  // 4. Periodic DHT11 & DS18B20 Read
   if (now - lastSensorUpdate >= sensorInterval) {
     lastSensorUpdate = now;
 
+    // Read Room Temp & Humidity
     float h = dht.readHumidity();
     float t = dht.readTemperature();
     if (!isnan(h) && !isnan(t)) {
       currentHumidity = h;
       currentTemperature = t;
     }
+
+    // Read Water Temp from DS18B20, then trigger next background conversion
+    float wt = waterSensor.getTempCByIndex(0);
+    if (wt != DEVICE_DISCONNECTED_C && wt > -50.0 && wt < 125.0) {
+      currentWaterTemp = wt;
+    } else {
+      currentWaterTemp = DEVICE_DISCONNECTED_C;
+    }
+    waterSensor.requestTemperatures();
+
     forceDisplayUpdate = true;
   }
 
@@ -253,13 +277,18 @@ void renderOLED() {
     display.println(F(" %"));
 
   } else if (currentScreen == 1) {
-    // --- PAGE 2: TANK SENSORS (READY FOR TOMORROW'S RESISTORS) ---
+    // --- PAGE 2: TANK SENSORS ---
     display.println(F("TANK SENSORS    [2/3]"));
     display.println(F("---------------------"));
     display.println(F("Water Lvl: Pending"));
-    display.println(F("Water Tmp: Pending"));
-    display.println();
-    display.println(F("Add 1k/2k & 4.7k R"));
+
+    display.print(F("Water Tmp: "));
+    if (currentWaterTemp == DEVICE_DISCONNECTED_C) {
+      display.println(F("--.- C"));
+    } else {
+      display.print(currentWaterTemp, 1);
+      display.println(F(" C"));
+    }
 
   } else if (currentScreen == 2) {
     // --- PAGE 3: SYSTEM & HARDWARE DEBUG ---
