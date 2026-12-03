@@ -1,4 +1,4 @@
-// Version 0.88 - Working tank water temperture sensor
+// Version 0.9 - Pin adjustments. Circuit adjustments. Finalizing. 
 #include <Wire.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
@@ -18,19 +18,18 @@ Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, OLED_RESET);
 DHT dht(DHTPIN, DHTTYPE);
 
 const int potPin = A0;         // A0 (PA02) - B10K Potentiometer wiper
-const int buttonPin = 4;       // D4 (PB10) - Tactile button (Active LOW to GND)
-const int passiveBuzzer = 7;   // D7 (PA21) - Buzzer
-const int fanPin = A4;         // A4 (PA05) - Fan PWM control
 const int tankTemp = 2;        // D2 (PA10) - DS18B20 Water Temperature Sensor
+const int buttonPin = 3;       // D3 (PA11) - Tactile button (Active LOW to GND)
+const int passiveBuzzer = 6;   // D6 (PA20) - Buzzer
+const int fanPin = A4;         // A4 (PA05) - Fan PWM control
 
 // --- DS18B20 1-WIRE SETUP ---
 OneWire oneWire(tankTemp);
 DallasTemperature waterSensor(&oneWire);
 
-// --- STATUS LED PINS (via 220-330 ohm resistors to GND) ---
-const int greenLedPin = 1;     // D1 (PA23) - PWM fan actively running
-const int blueLedPin = 3;      // D3 (PA11) - Target humidity reached
-const int redLedPin = 5;       // D5 (PB11) - Low water warning (HC-SR04 next)
+// --- STATUS LED PINS (via 1k ohm resistors to GND) ---
+const int greenLedPin = 4;     // D4 (PB10) - PWM fan actively running
+const int redLedPin = 5;       // D5 (PB11) - Low water warning (HC-SR04 tomorrow)
 
 // --- UI SCREEN & STANDBY STATE ---
 int currentScreen = 0;
@@ -62,7 +61,7 @@ float currentHumidity = 0.0;
 float currentTemperature = 0.0;
 float currentWaterTemp = DEVICE_DISCONNECTED_C;
 int currentFanPWM = 0;
-bool lowWaterAlert = false;    // Will be driven by HC-SR04 next
+bool lowWaterAlert = false;    // Will be driven by HC-SR04 tomorrow
 
 unsigned long lastSensorUpdate = 0;
 const unsigned long sensorInterval = 1000;
@@ -86,7 +85,6 @@ void setup() {
   pinMode(fanPin, OUTPUT);
 
   pinMode(greenLedPin, OUTPUT);
-  pinMode(blueLedPin, OUTPUT);
   pinMode(redLedPin, OUTPUT);
 
   // Initialize baseline knob reading
@@ -103,9 +101,8 @@ void setup() {
   display.println(F("System Ready..."));
   display.display();
 
-  // Sequential LED self-test on boot
+  // Sequential LED self-test on boot (Green D4 -> Red D5)
   digitalWrite(greenLedPin, HIGH); delay(200); digitalWrite(greenLedPin, LOW);
-  digitalWrite(blueLedPin, HIGH);  delay(200); digitalWrite(blueLedPin, LOW);
   digitalWrite(redLedPin, HIGH);   delay(200); digitalWrite(redLedPin, LOW);
   delay(900);
 }
@@ -155,7 +152,6 @@ void loop() {
 
       // Turn off all status LEDs in Standby
       digitalWrite(greenLedPin, LOW);
-      digitalWrite(blueLedPin, LOW);
       digitalWrite(redLedPin, LOW);
 
       tone(passiveBuzzer, 1200, 150);
@@ -243,10 +239,7 @@ void loop() {
 
     // Update Status LEDs
     bool fanRunning = (currentFanPWM > 0);
-    bool targetReached = (currentHumidity > 0.0 && currentHumidity >= lastTargetHumidity);
-
     digitalWrite(greenLedPin, fanRunning ? HIGH : LOW);
-    digitalWrite(blueLedPin, targetReached ? HIGH : LOW);
     digitalWrite(redLedPin, lowWaterAlert ? HIGH : LOW);
 
     renderOLED();
@@ -305,7 +298,7 @@ void renderOLED() {
     display.print(millis() / 1000);
     display.println(F(" s"));
 
-    display.println(F("Hold D4 1.5s: Standby"));
+    display.println(F("Hold D3 1.5s: Standby"));
   }
 
   display.display();
