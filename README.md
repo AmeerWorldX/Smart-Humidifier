@@ -59,4 +59,4 @@ Install the following libraries via the Arduino IDE Library Manager:
 ---
 
 ## Documentation (to be updated later) 
-- Full hardware pinout diagram and component wiring notes are available in [`docs/Smart_Humidifier_Design.pdf`](docs/Smart_Humidifier_Design.pdf).
+- Full hardware pinout diagram and component wiring notes are available in [`Smart_Humidifier_Design.pdf`](Smart_Humidifier_Design.pdf).
