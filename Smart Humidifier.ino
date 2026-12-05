@@ -1,4 +1,4 @@
-// Version 1.3 (Terhos Work - Bare-Metal TCC0 Fan PWM)
+// Version 1.5 (Bare-Metal 20kHz Fan PWM + HC-SR04 + 5s Repeating buzzer Low Water Alarm)
 #include <Wire.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
@@ -10,7 +10,7 @@
 
 // --- BARE-METAL FAN PWM CONFIG (TCC0/WO[1] on PA05 / A4) ---
 #define FAN_PWM_MAX    255u
-#define FAN_PWM_PERIOD 2399u   // 48 MHz / (2399 + 1) = 20 kHz (use 1919u for 25 kHz)
+#define FAN_PWM_PERIOD 2399u   // 48 MHz / (2399 + 1) = 20 kHz (Delta AFC0712DB-F00 spec)
 
 // --- OLED SCREEN SETUP ---
 #define SCREEN_WIDTH 128
@@ -24,9 +24,11 @@ Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, OLED_RESET);
 DHT dht(DHTPIN, DHTTYPE);
 
 const int potPin = A0;         // DAC0/A0 (PA02) - B10K Potentiometer wiper
-const int tankTemp = 2;        // D2 (PA10) - DS18B20 Water Temperature Sensor
+const int tankTemp = 2;        // D2 (PA10) - DS18B20 Water Temperature Sensor (4.7k pull-up)
 const int buttonPin = 3;       // D3 (PA11) - Tactile button (Active LOW to GND)
 const int passiveBuzzer = 6;   // D6 (PA20) - Passive Buzzer
+const int trigPin = 7;         // D7 (PA21) - HC-SR04 Trigger
+const int echoPin = 9;         // D9 (PA17) - HC-SR04 Echo (via voltage divider)
 // Fan PWM output is hard-routed to A4 (PA05 / TCC0_WO1) in fan_pwm_init()
 
 // --- DS18B20 1-WIRE SETUP ---
@@ -35,7 +37,11 @@ DallasTemperature waterSensor(&oneWire);
 
 // --- STATUS LED PINS (via 1k ohm resistors to GND) ---
 const int greenLedPin = 4;     // D4 (PB10) - PWM fan actively running
-const int redLedPin = 5;       // D5 (PB11) - Low water warning (HC-SR04 next)
+const int redLedPin = 5;       // D5 (PB11) - Low water warning (HC-SR04)
+
+// --- WATER LEVEL CONFIG ---
+const float lowWaterThresholdCm = 12.0;  // Trigger low-water alert if distance > 12.0 cm (< 4 cm water left)
+const bool stopFanOnLowWater = false;    // Set true once mounted on tank for dry-run cutoff
 
 // --- UI SCREEN & STANDBY STATE ---
 int currentScreen = 0;
@@ -62,12 +68,16 @@ unsigned long lastKnobMoveTime = 0;
 const unsigned long knobSettleDelay = 1000;
 bool knobPendingChirp = false;
 
-// Cached sensor readings
+// Cached sensor readings & alert states
 float currentHumidity = 0.0;
 float currentTemperature = 0.0;
 float currentWaterTemp = DEVICE_DISCONNECTED_C;
+float currentDistanceCm = -1.0;
 int currentFanPWM = 0;
-bool lowWaterAlert = false;    // Will be driven by HC-SR04 next
+bool lowWaterAlert = false;
+bool prevLowWaterAlert = false;
+unsigned long lastLowWaterBuzz = 0;
+const unsigned long lowWaterBuzzInterval = 5000;  // Repeat buzz every 5 seconds
 
 unsigned long lastSensorUpdate = 0;
 const unsigned long sensorInterval = 1000;
@@ -125,6 +135,27 @@ void fan_pwm_set(uint8_t pwm) {
   while (TCC0->SYNCBUSY.reg & TCC_SYNCBUSY_CC1);
 }
 
+// --- HC-SR04 DISTANCE HELPER ---
+float readUltrasonicCm() {
+  digitalWrite(trigPin, LOW);
+  delayMicroseconds(2);
+  digitalWrite(trigPin, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(trigPin, LOW);
+
+  // 25 ms timeout (~4.3 m max) prevents long blocking if disconnected
+  unsigned long duration = pulseIn(echoPin, HIGH, 25000UL);
+  if (duration == 0) {
+    return -1.0;
+  }
+
+  float distanceCm = (duration * 0.0343f) / 2.0f;
+  if (distanceCm < 2.0f || distanceCm > 400.0f) {
+    return -1.0;
+  }
+  return distanceCm;
+}
+
 void setup() {
   Serial.begin(9600);
   dht.begin();
@@ -141,6 +172,10 @@ void setup() {
 
   pinMode(buttonPin, INPUT_PULLUP);
   pinMode(passiveBuzzer, OUTPUT);
+  pinMode(trigPin, OUTPUT);
+  digitalWrite(trigPin, LOW);
+  pinMode(echoPin, INPUT);
+
   fan_pwm_init();
 
   pinMode(greenLedPin, OUTPUT);
@@ -263,7 +298,7 @@ void loop() {
     Serial.println(lastTargetHumidity);
   }
 
-  // 4. Periodic DHT11 & DS18B20 Read
+  // 4. Periodic DHT11, DS18B20 & HC-SR04 Read
   if (now - lastSensorUpdate >= sensorInterval) {
     lastSensorUpdate = now;
 
@@ -284,13 +319,28 @@ void loop() {
     }
     waterSensor.requestTemperatures();
 
+    // Read HC-SR04 Ultrasonic Distance
+    currentDistanceCm = readUltrasonicCm();
+    lowWaterAlert = (currentDistanceCm > 0.0 && currentDistanceCm > lowWaterThresholdCm);
+
+    // Buzz immediately on OK -> LOW, then repeat every 5 seconds
+    if (lowWaterAlert) {
+      if (!prevLowWaterAlert || (now - lastLowWaterBuzz >= lowWaterBuzzInterval)) {
+        tone(passiveBuzzer, 2500, 150);
+        lastLowWaterBuzz = now;
+      }
+    }
+    prevLowWaterAlert = lowWaterAlert;
+
     forceDisplayUpdate = true;
   }
 
   // 5. Update Fan PWM, Status LEDs & Active OLED Page
   if (forceDisplayUpdate) {
     currentFanPWM = 0;
-    if (currentHumidity > 0.0 && currentHumidity < lastTargetHumidity) {
+    bool allowFan = !(stopFanOnLowWater && lowWaterAlert);
+
+    if (allowFan && currentHumidity > 0.0 && currentHumidity < lastTargetHumidity) {
       currentFanPWM = map(lastTargetHumidity - currentHumidity, 0, 40, 100, 255);
       currentFanPWM = constrain(currentFanPWM, 0, 255);
     }
@@ -332,7 +382,14 @@ void renderOLED() {
     // --- PAGE 2: TANK SENSORS ---
     display.println(F("TANK SENSORS    [2/3]"));
     display.println(F("---------------------"));
-    display.println(F("Water Lvl: Pending"));
+    display.print(F("Dist: "));
+    if (currentDistanceCm < 0) {
+      display.println(F("--.- cm"));
+    } else {
+      display.print(currentDistanceCm, 1);
+      display.print(F(" cm "));
+      display.println(lowWaterAlert ? F("[LOW]") : F("[OK]"));
+    }
 
     display.print(F("Water Tmp: "));
     if (currentWaterTemp == DEVICE_DISCONNECTED_C) {
