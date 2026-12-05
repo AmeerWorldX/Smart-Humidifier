@@ -1,4 +1,4 @@
-// Version 1.5 (Bare-Metal 20kHz Fan PWM + HC-SR04 + 5s Repeating buzzer Low Water Alarm)
+// Version 1.5 (Bare-Metal 20kHz Fan PWM + HC-SR04 + 5s Repeating Low Water Alarm + stop fan on low water)
 #include <Wire.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
@@ -41,7 +41,7 @@ const int redLedPin = 5;       // D5 (PB11) - Low water warning (HC-SR04)
 
 // --- WATER LEVEL CONFIG ---
 const float lowWaterThresholdCm = 12.0;  // Trigger low-water alert if distance > 12.0 cm (< 4 cm water left)
-const bool stopFanOnLowWater = false;    // Set true once mounted on tank for dry-run cutoff
+const bool stopFanOnLowWater = true;    // Set true once mounted on tank for dry-run cutoff
 
 // --- UI SCREEN & STANDBY STATE ---
 int currentScreen = 0;
