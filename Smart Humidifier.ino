@@ -8,9 +8,17 @@
 #include "sam.h"
 #include <stdint.h>
 
+
 // --- BARE-METAL FAN PWM CONFIG (TCC0/WO[1] on PA05 / A4) ---
 #define FAN_PWM_MAX    255u
 #define FAN_PWM_PERIOD 2399u   // 48 MHz / (2399 + 1) = 20 kHz (use 1919u for 25 kHz)
+
+
+#define FAN_PULSES_PER_REV 2u
+volatile uint32_t tach_pulses = 0;
+uint32_t fanRPM = 0;
+uint32_t lastRPMUpdate = 0;
+
 
 // --- OLED SCREEN SETUP ---
 #define SCREEN_WIDTH 128
@@ -72,6 +80,8 @@ bool lowWaterAlert = false;    // Will be driven by HC-SR04 next
 unsigned long lastSensorUpdate = 0;
 const unsigned long sensorInterval = 1000;
 
+
+
 // --- BARE-METAL PWM SETUP (20 kHz on A4 / PA05) ---
 void fan_pwm_init(void) {
   // 1. Enable PORT and TCC0 peripheral bus clocks
@@ -125,6 +135,98 @@ void fan_pwm_set(uint8_t pwm) {
   while (TCC0->SYNCBUSY.reg & TCC_SYNCBUSY_CC1);
 }
 
+// --- INITIALIZE FAN INTERRUPT CONFIG FOR RPM READING ---
+
+void fan_tach_init(void)
+{
+    // Enable PORT peripheral clock
+    PM->APBBMASK.reg |= PM_APBBMASK_PORT;
+
+    // Enable EIC peripheral clock
+    PM->APBAMASK.reg |= PM_APBAMASK_EIC;
+
+    // Connect GCLK0 to EIC
+    GCLK->CLKCTRL.reg =
+        GCLK_CLKCTRL_ID_EIC |
+        GCLK_CLKCTRL_GEN_GCLK0 |
+        GCLK_CLKCTRL_CLKEN;
+
+    while (GCLK->STATUS.bit.SYNCBUSY);
+
+    // Configure PA16 as input with pull-up
+    PORT->Group[0].OUTSET.reg = (1u << 16);
+
+    PORT->Group[0].PINCFG[16].reg =
+        PORT_PINCFG_INEN |
+        PORT_PINCFG_PULLEN;
+
+    // Select peripheral function A (EIC)
+    PORT->Group[0].PMUX[8].bit.PMUXE = 0;
+    PORT->Group[0].PINCFG[16].bit.PMUXEN = 1;
+
+    // Reset EIC
+    EIC->CTRL.reg = EIC_CTRL_SWRST;
+
+    while (EIC->STATUS.bit.SYNCBUSY);
+
+    // Configure EXTINT0 to detect falling edges
+    EIC->CONFIG[0].reg =
+        EIC_CONFIG_SENSE0_FALL;
+
+    // Clear previous interrupt flag
+    EIC->INTFLAG.reg = EIC_INTFLAG_EXTINT0;
+
+    // Enable EXTINT0
+    EIC->INTENSET.reg = EIC_INTENSET_EXTINT0;
+
+    // Enable EIC
+    EIC->CTRL.reg = EIC_CTRL_ENABLE;
+
+    while (EIC->STATUS.bit.SYNCBUSY);
+
+    // Enable EIC interrupt in NVIC
+    NVIC_EnableIRQ(EIC_IRQn);
+}
+
+
+// --------------------------------------
+// 2. EIC INTERRUPT SERVICE ROUTINE
+// --------------------------------------
+
+void EIC_Handler(void)
+{
+    if (EIC->INTFLAG.reg & EIC_INTFLAG_EXTINT0)
+    {
+        tach_pulses++;
+
+        // Clear interrupt flag (write 1 to clear)
+        EIC->INTFLAG.reg = EIC_INTFLAG_EXTINT0;
+    }
+}
+
+
+// --------------------------------------
+// 4. CALCULATE FAN RPM
+// --------------------------------------
+
+bool fan_rpm_update(void)
+{
+    uint32_t now = millis();
+
+    uint32_t elapsed = now - lastRPMUpdate;
+
+    if (elapsed >= 1000u)
+    {
+        uint32_t pulses;
+
+        // Temporarily disable interrupts
+        noInterrupts();
+
+        pulses = tach_pulses;
+        tach_pulses = 0;
+
+        interrupts();
+
 void setup() {
   Serial.begin(9600);
   dht.begin();
@@ -141,7 +243,9 @@ void setup() {
 
   pinMode(buttonPin, INPUT_PULLUP);
   pinMode(passiveBuzzer, OUTPUT);
+ 
   fan_pwm_init();
+  fan_tach_init();
 
   pinMode(greenLedPin, OUTPUT);
   pinMode(redLedPin, OUTPUT);
@@ -169,6 +273,9 @@ void setup() {
 void loop() {
   unsigned long now = millis();
   bool forceDisplayUpdate = false;
+
+  if (fan_rpm_update()) {
+    forceDisplayUpdate = true;
 
   // 1. Debounced Button Check (Short Press = Next Screen | Hold 1.5s = Standby)
   bool reading = digitalRead(buttonPin);
@@ -349,6 +456,9 @@ void renderOLED() {
     display.print(F("Fan PWM:   "));
     display.print(currentFanPWM);
     display.println(F(" / 255"));
+
+    display.print(F("Fan RPM:   "));
+    display.println(fanRPM);
 
     display.print(F("Knob ADC:  "));
     display.println(lastPotValue);
