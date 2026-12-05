@@ -22,8 +22,8 @@ A modular evaporative humidifier built around the **Arduino MKR WiFi 1010** (3.3
 | **DHT11 Sensor** | `Data` | `D0` (`PA22`) | Room temperature & relative humidity (`3.3V`) |
 | **DS18B20 Probe** | `Data` (Yellow) | `D2` (`PA10`) | 1-Wire bus pulled up to `3.3V` via `5 kΩ` (`2 × 10 kΩ` parallel) or `4.7 kΩ` |
 | **Tactile Push Button** | `Signal` | `D3` (`PA11`) | Active `LOW` to `GND` using internal `INPUT_PULLUP` |
-| **Green Status LED** | `Anode (+)` | `D4` (`PB10`) | Via `1 kΩ` resistor to `GND` — indicates active PWM fan |
-| **Red Status LED** | `Anode (+)` | `D5` (`PB11`) | Via `1 kΩ` resistor to `GND` — indicates low water alert |
+| **Green Status LED** | `Anode (+)` | `D4` (`PB10`) | Via `320 Ω` resistor to `GND` — indicates active PWM fan |
+| **Red Status LED** | `Anode (+)` | `D5` (`PB11`) | Via `320 Ω` resistor to `GND` — indicates low water alert |
 | **Passive Buzzer** | `Signal (+)` | `D6` (`PA20`) | Driven via `tone()` for UI & settle-timer feedback |
 | **B10K Potentiometer** | `Wiper` (Middle) | `DAC0 / A0` (`PA02`) | Outer pins wired to `3.3V` and `GND` |
 | **4-Wire PWM Fan** | `PWM` (Yellow/Blue) | `A4 / D19` (`PA05`) | Fan `VCC` powered from `5V` supply with shared `GND` |
