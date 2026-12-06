@@ -1,62 +1,49 @@
-# Smart IoT Evaporative Humidifier
-A modular evaporative humidifier built around the **Arduino MKR WiFi 1010** (3.3V architecture). The system regulates room humidity using closed-loop PWM fan control, local OLED telemetry, tactile/rotary user controls, tank water monitoring, and Blynk IoT cloud connectivity (soon to be added)
+# Smart Evaporative Humidifier (Cyber-Physical Systems Project)
+
+An IoT-ready, closed-loop evaporative humidifier built on the **Arduino MKR WiFi 1010** (SAMD21). The system automatically regulates indoor relative humidity by driving a 4-wire brushless DC fan via bare-metal **20 kHz hardware PWM**, tracks live fan speed via **hardware external interrupts**, monitors water reservoir depth and temperature to prevent dry-running, and provides a 3-page local OLED HMI.
+
+- **Repository:** [github.com/AmeerWorldX/Smart-Humidifier](https://github.com/AmeerWorldX/Smart-Humidifier)
+- **Firmware Status:** `v1.6` (Closed-loop humidity control, bare-metal fan PWM & tachometer, ultrasonic dry-run cutoff, and 3-screen local HMI operational)
+---
+
+## Key Features
+
+- **Closed-Loop Humidity Control:** Continuously compares ambient room humidity (**DHT11**) against a user-adjustable target (`30%–70%`) set via a **B10K potentiometer** (with exponential moving-average smoothing and a 1-second settle chirp) and scales fan speed proportionally (`PWM 100–255`).
+- **Bare-Metal 20 kHz Fan PWM (`TCC0/WO[1]`):** Directly configures the SAMD21 `PM`, `GCLK`, `PORT`, and `TCC0` peripheral registers (`48 MHz GCLK0`, `DIV1` prescaler, `PER = 2399`) to generate a **20 kHz** PWM signal on `A4` (`PA05`), eliminating audible motor switching noise on the **Delta AFC0712DB-F00** fan.
+- **Bare-Metal Tachometer RPM Capture (`EIC EXTINT[0]`):** Uses SAMD21 External Interrupt Controller registers on `D8` (`PA16`) with falling-edge detection (`2 pulses/rev` for the 4-pole motor) to calculate live fan RPM every second without blocking the main loop.
+- **Reservoir Level Monitoring & Dry-Run Cutoff:** An **HC-SR04** ultrasonic sensor mounted `16 cm` above the bottom of the `20 cm` tank detects low water when the surface distance exceeds `12.0 cm` (< `4.0 cm` remaining) and clears once refilled to `<= 11.0 cm` (`1.0 cm` hysteresis). When triggered, `stopFanOnLowWater` forces fan PWM to `0` (`0%` duty cycle), lights the red warning LED, and sounds a 5-second repeating buzzer alarm.
+- **Non-Blocking Water Temperature Sensing:** Reads reservoir temperature via a waterproof **DS18B20** probe using asynchronous 1-Wire conversions (`setWaitForConversion(false)`).
+- **3-Page Local OLED HMI & Standby Mode:**
+  - **Screen `[1/3]` (Main Control):** Live room humidity (`%`), room temperature (`°C`), and target humidity setpoint (`%`).
+  - **Screen `[2/3]` (Tank Sensors):** Live ultrasonic distance (`cm`), `[OK]` / `[LOW]` reservoir status, and water temperature (`°C`).
+  - **Screen `[3/3]` (System Diagnostics):** Live fan PWM duty (`0–255`), live tachometer speed (`RPM`), raw potentiometer ADC value, and system uptime (`s`).
+  - **Tactile Controls (`D3`):** Short press cycles through screens; 1.5-second long press toggles low-power **Standby Mode** (halts fan, turns off OLED and LEDs, and mutes alarms).
 
 ---
 
-## Project Status
+## Hardware & Pinout (Arduino MKR WiFi 1010)
 
-- [x] **Core Control Loop (v1.3):** Non-blocking `millis()` state machine with smoothed B10K setpoint adjustment (`30%–70%`) and automatic proportional PWM fan control
-- [x] **Local UI & Audio Feedback:** 3-page SSD1306 OLED interface, debounced short-press screen cycling, 1.5s long-press Standby mode, and passive buzzer confirmation chirps
-- [x] **Environmental & Water Temperature Sensing:** Live room temperature/humidity (`DHT11`) and waterproof tank temperature (`DS18B20` 1-Wire)
-- [x] **Hardware Status Indicators:** Dedicated Green (`D4`) and Red (`D5`) status LEDs
-- [ ] **Ultrasonic Water Level Sensing (`HC-SR04`):** Distance-to-percentage tank calculation and automated low-water warning *(pins TBD)*
-- [ ] **Cloud Telemetry & Remote Control:** Wi-Fi integration with Blynk IoT dashboard
-
----
-
-## Hardware Pinout (Arduino MKR WiFi 1010)
-
-| Component | Pin / Signal | MKR WiFi 1010 Pin | Notes |
-| :--- | :--- | :--- | :--- |
-| **SSD1306 OLED (128×64)** | `SDA` / `SCL` | `D11 (SDA)` / `D12 (SCL)` | I2C address `0x3C`, powered by `3.3V` (`VCC`) |
-| **DHT11 Sensor** | `Data` | `D0` (`PA22`) | Room temperature & relative humidity (`3.3V`) |
-| **DS18B20 Probe** | `Data` (Yellow) | `D2` (`PA10`) | 1-Wire bus pulled up to `3.3V` via `5 kΩ` (`2 × 10 kΩ` parallel) or `4.7 kΩ` |
-| **Tactile Push Button** | `Signal` | `D3` (`PA11`) | Active `LOW` to `GND` using internal `INPUT_PULLUP` |
-| **Green Status LED** | `Anode (+)` | `D4` (`PB10`) | Via `320 Ω` resistor to `GND` — indicates active PWM fan |
-| **Red Status LED** | `Anode (+)` | `D5` (`PB11`) | Via `320 Ω` resistor to `GND` — indicates low water alert |
-| **Passive Buzzer** | `Signal (+)` | `D6` (`PA20`) | Driven via `tone()` for UI & settle-timer feedback |
-| **B10K Potentiometer** | `Wiper` (Middle) | `DAC0 / A0` (`PA02`) | Outer pins wired to `3.3V` and `GND` |
-| **4-Wire PWM Fan** | `PWM` (Yellow/Blue) | `A4 / D19` (`PA05`) | Fan `VCC` powered from `5V` supply with shared `GND` |
-| **HC-SR04 Ultrasonic** | `Trig` / `Echo` | `TBD` / `TBD` | Powered from `5V`; `Echo` stepped down to `3.33V` via `1 kΩ / 2 kΩ` divider |
+| Component | Signal / Pin | MKR WiFi 1010 Pin | SAMD21 Port | Notes / Conditioning Circuit |
+| :--- | :--- | :--- | :--- | :--- |
+| **Delta AFC0712DB-F00 Fan** | PWM Control (Yellow) | `A4` | `PA05` (`TCC0/WO[1]`) | Bare-metal `20 kHz` Normal PWM (`3.3V` logic) |
+| **Delta AFC0712DB-F00 Fan** | Tachometer (Blue) | `D8` | `PA16` (`EXTINT[0]`) | Open-collector output with `10 kΩ` pull-up to `3.3V` |
+| **Delta AFC0712DB-F00 Fan** | Power (`+12V` / `GND`) | External `12V` | — | Common `GND` tied to MKR WiFi 1010 `GND` |
+| **DHT11 Sensor** | Data | `D0` | `PA22` | Powered from `3.3V` rail |
+| **DS18B20 Probe** | 1-Wire Data | `D2` | `PA10` | `4.7 kΩ` pull-up resistor to `3.3V` |
+| **Tactile Push Button** | Mode / Standby | `D3` | `PA11` | Active `LOW` to `GND` (`INPUT_PULLUP`, `40 ms` debounce) |
+| **Green Status LED** | Fan Running | `D4` | `PB10` | `330 Ω` current-limiting resistor to `GND` |
+| **Red Warning LED** | Low Water Alert | `D5` | `PB11` | `330 Ω` current-limiting resistor to `GND` |
+| **Passive Buzzer** | Audio Alerts | `D6` | `PA20` | `tone()` UI feedback & `5 s` low-water alarm |
+| **HC-SR04 Ultrasonic** | `Trig` / `Echo` | `D7` / `D9` | `PA21` / `PA17` | Powered at `5V`; `Echo` stepped down via `1 kΩ / 2 kΩ` divider (`3.33V`) |
+| **B10K Potentiometer** | Humidity Setpoint | `A0` (`DAC0`) | `PA02` | Wired across `3.3V` and `GND` |
+| **0.96" SSD1306 OLED** | `SDA` / `SCL` | `D11` / `D12` | `PA08` / `PA09` | I2C address `0x3C`, powered at `3.3V` |
 
 ---
 
-## Circuit & 3.3V Logic Protection Notes
+## Repository Structure
 
-Because the Arduino MKR WiFi 1010 uses a **3.3V** SAMD21 microcontroller without 5V-tolerant GPIO pins, mixed-voltage peripherals are isolated as follows:
-
-- **DS18B20 Pull-Up Network:** Powered from the `3.3V` (`VCC`) rail with a `5 kΩ` equivalent pull-up (`2 × 10 kΩ` resistors in parallel, or a single `4.7 kΩ` resistor) between `3.3V` and `D2`.
-- **HC-SR04 Level Shifting (Upcoming):** The ultrasonic module requires `5V` on `VCC` to ping reliably. `Trig` receives `3.3V` logic directly from the MKR 1010, while the `5V` `Echo` output passes through a **1 kΩ / 2 kΩ resistor voltage divider** (`5V → 3.33V`) before reaching the digital input pin.
-
----
-
-## Controls & OLED Interface
-- **Turn B10K Knob:** Adjusts target humidity between **30%** and **70%**. Emits a single confirmation chirp 1 second after the knob settles.
-- **Short Press (`D3`):** Cycles through the 3 OLED display pages:
-  1. **Humidifier `[1/3]`:** Live room humidity, room temperature, and target humidity setpoint.
-  2. **Tank Sensors `[2/3]`:** Water level percentage, distance reading, and tank water temperature (`°C`).
-  3. **System Info `[3/3]`:** Live fan PWM duty (`0–255`), raw/smoothed potentiometer ADC value, and system uptime.
-- **Long Press (`D3` for 1.5s):** Toggles **Standby Mode** (stops PWM fan, turns off status LEDs, and powers down the OLED panel).
-
----
-## Required Libraries
-Install the following libraries via the Arduino IDE Library Manager:
-- `Adafruit GFX Library`
-- `Adafruit SSD1306`
-- `DHT sensor library` (by Adafruit)
-- `OneWire` (by Paul Stoffregen)
-- `DallasTemperature` (by Miles Burton)
----
-
-## Documentation (to be updated later) 
-- Full hardware pinout diagram and component wiring notes are available in [`Smart_Humidifier_Design.pdf`](Smart_Humidifier_Design.pdf).
+```text
+Smart-Humidifier/
+├── Smart_Humidifier_CPS/
+│   └── Smart_Humidifier_CPS.ino   # Main firmware (v1.6: bare-metal PWM/EIC, sensors, OLED HMI)
+└── README.md                      # System architecture, pinout, and build documentation
