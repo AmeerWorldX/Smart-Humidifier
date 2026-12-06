@@ -1,4 +1,4 @@
-// Version 1.5 (Bare-Metal 20kHz Fan PWM + HC-SR04 + 5s Repeating Low Water Alarm + stop fan on low water)
+// Version 1.6 (20kHz Fan PWM + Bare-Metal D8 Tachometer + HC-SR04 Cutoff)
 #include <Wire.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
@@ -8,9 +8,14 @@
 #include "sam.h"
 #include <stdint.h>
 
-// --- BARE-METAL FAN PWM CONFIG (TCC0/WO[1] on PA05 / A4) ---
-#define FAN_PWM_MAX    255u
-#define FAN_PWM_PERIOD 2399u   // 48 MHz / (2399 + 1) = 20 kHz (Delta AFC0712DB-F00 spec)
+// --- BARE-METAL FAN PWM & TACHOMETER CONFIG ---
+#define FAN_PWM_MAX        255u
+#define FAN_PWM_PERIOD     2399u   // 48 MHz / (2399 + 1) = 20 kHz (Delta AFC0712DB-F00 spec)
+#define FAN_PULSES_PER_REV 2u      // 4-pole motor = 2 tach pulses per revolution
+
+volatile uint32_t tach_pulses = 0;
+uint32_t fanRPM = 0;
+uint32_t lastRPMUpdate = 0;
 
 // --- OLED SCREEN SETUP ---
 #define SCREEN_WIDTH 128
@@ -28,8 +33,9 @@ const int tankTemp = 2;        // D2 (PA10) - DS18B20 Water Temperature Sensor (
 const int buttonPin = 3;       // D3 (PA11) - Tactile button (Active LOW to GND)
 const int passiveBuzzer = 6;   // D6 (PA20) - Passive Buzzer
 const int trigPin = 7;         // D7 (PA21) - HC-SR04 Trigger
+// D8 (PA16 / EXTINT[0]) is hard-routed to Fan Blue Tachometer (with 3.3V pull-up) in fan_tach_init()
 const int echoPin = 9;         // D9 (PA17) - HC-SR04 Echo (via voltage divider)
-// Fan PWM output is hard-routed to A4 (PA05 / TCC0_WO1) in fan_pwm_init()
+// A4 (PA05 / TCC0_WO1) is hard-routed to Fan Yellow PWM in fan_pwm_init()
 
 // --- DS18B20 1-WIRE SETUP ---
 OneWire oneWire(tankTemp);
@@ -40,8 +46,9 @@ const int greenLedPin = 4;     // D4 (PB10) - PWM fan actively running
 const int redLedPin = 5;       // D5 (PB11) - Low water warning (HC-SR04)
 
 // --- WATER LEVEL CONFIG ---
-const float lowWaterThresholdCm = 12.0;  // Trigger low-water alert if distance > 12.0 cm (< 4 cm water left)
-const bool stopFanOnLowWater = true;    // Set true once mounted on tank for dry-run cutoff
+const float lowWaterThresholdCm = 12.0;    // Trigger low-water alert if distance > 12.0 cm
+const float refillClearThresholdCm = 11.0; // Clear alert once refilled <= 11.0 cm (1 cm hysteresis)
+const bool stopFanOnLowWater = false;       // Automatically stop fan when tank water is low
 
 // --- UI SCREEN & STANDBY STATE ---
 int currentScreen = 0;
@@ -84,38 +91,32 @@ const unsigned long sensorInterval = 1000;
 
 // --- BARE-METAL PWM SETUP (20 kHz on A4 / PA05) ---
 void fan_pwm_init(void) {
-  // 1. Enable PORT and TCC0 peripheral bus clocks
   PM->APBBMASK.reg |= PM_APBBMASK_PORT;
   PM->APBCMASK.reg |= PM_APBCMASK_TCC0;
 
-  // 2. Route 48 MHz GCLK0 to TCC0/TCC1
   GCLK->CLKCTRL.reg =
       GCLK_CLKCTRL_ID_TCC0_TCC1 |
       GCLK_CLKCTRL_GEN_GCLK0 |
       GCLK_CLKCTRL_CLKEN;
   while (GCLK->STATUS.bit.SYNCBUSY);
 
-  // 3. Configure PA05 (A4) as output and mux to Peripheral E (TCC0/WO[1])
   PORT->Group[0].DIRSET.reg = (1u << 5);
   PORT->Group[0].PMUX[2].reg =
       (PORT->Group[0].PMUX[2].reg & 0x0Fu) | (0x4u << 4);
   PORT->Group[0].PINCFG[5].bit.PMUXEN = 1;
 
-  // 4. Reset TCC0 and configure Normal PWM (NPWM)
   TCC0->CTRLA.reg = TCC_CTRLA_SWRST;
   while (TCC0->SYNCBUSY.bit.SWRST);
 
   TCC0->WAVE.reg = TCC_WAVE_WAVEGEN_NPWM;
   while (TCC0->SYNCBUSY.bit.WAVE);
 
-  // 5. Set PWM period and initialize duty cycle to 0%
   TCC0->PER.reg = FAN_PWM_PERIOD;
   while (TCC0->SYNCBUSY.bit.PER);
 
   TCC0->CC[1].reg = 0;
   while (TCC0->SYNCBUSY.reg & TCC_SYNCBUSY_CC1);
 
-  // 6. Start TCC0 with prescaler DIV1
   TCC0->CTRLA.reg = TCC_CTRLA_PRESCALER_DIV1 | TCC_CTRLA_ENABLE;
   while (TCC0->SYNCBUSY.bit.ENABLE);
 }
@@ -135,6 +136,65 @@ void fan_pwm_set(uint8_t pwm) {
   while (TCC0->SYNCBUSY.reg & TCC_SYNCBUSY_CC1);
 }
 
+// --- BARE-METAL FAN TACHOMETER SETUP (D8 / PA16 / EIC EXTINT[0]) ---
+void fan_tach_init(void) {
+  PM->APBBMASK.reg |= PM_APBBMASK_PORT;
+  PM->APBAMASK.reg |= PM_APBAMASK_EIC;
+
+  GCLK->CLKCTRL.reg =
+      GCLK_CLKCTRL_ID_EIC |
+      GCLK_CLKCTRL_GEN_GCLK0 |
+      GCLK_CLKCTRL_CLKEN;
+  while (GCLK->STATUS.bit.SYNCBUSY);
+
+  // Configure PA16 (D8) as input with internal pull-up (pair with external 10k pull-up to 3.3V)
+  PORT->Group[0].OUTSET.reg = (1u << 16);
+  PORT->Group[0].PINCFG[16].reg = PORT_PINCFG_INEN | PORT_PINCFG_PULLEN;
+
+  // Multiplex PA16 to Peripheral Function A (EIC / EXTINT[0])
+  PORT->Group[0].PMUX[8].bit.PMUXE = 0;
+  PORT->Group[0].PINCFG[16].bit.PMUXEN = 1;
+
+  // Reset and configure EIC for falling-edge detection on EXTINT0
+  EIC->CTRL.reg = EIC_CTRL_SWRST;
+  while (EIC->CTRL.bit.SWRST || EIC->STATUS.bit.SYNCBUSY);
+
+  EIC->CONFIG[0].reg |= EIC_CONFIG_SENSE0_FALL;
+  EIC->INTFLAG.reg = EIC_INTFLAG_EXTINT0;
+  EIC->INTENSET.reg = EIC_INTENSET_EXTINT0;
+
+  EIC->CTRL.reg = EIC_CTRL_ENABLE;
+  while (EIC->STATUS.bit.SYNCBUSY);
+
+  NVIC_EnableIRQ(EIC_IRQn);
+}
+
+void EIC_Handler(void) {
+  if (EIC->INTFLAG.reg & EIC_INTFLAG_EXTINT0) {
+    tach_pulses++;
+    EIC->INTFLAG.reg = EIC_INTFLAG_EXTINT0;
+  }
+}
+
+bool fan_rpm_update(void) {
+  uint32_t now = millis();
+  uint32_t elapsed = now - lastRPMUpdate;
+
+  if (elapsed >= 1000u) {
+    uint32_t pulses;
+
+    noInterrupts();
+    pulses = tach_pulses;
+    tach_pulses = 0;
+    interrupts();
+
+    fanRPM = (pulses * 60000u) / (elapsed * FAN_PULSES_PER_REV);
+    lastRPMUpdate = now;
+    return true;
+  }
+  return false;
+}
+
 // --- HC-SR04 DISTANCE HELPER ---
 float readUltrasonicCm() {
   digitalWrite(trigPin, LOW);
@@ -143,7 +203,6 @@ float readUltrasonicCm() {
   delayMicroseconds(10);
   digitalWrite(trigPin, LOW);
 
-  // 25 ms timeout (~4.3 m max) prevents long blocking if disconnected
   unsigned long duration = pulseIn(echoPin, HIGH, 25000UL);
   if (duration == 0) {
     return -1.0;
@@ -160,7 +219,6 @@ void setup() {
   Serial.begin(9600);
   dht.begin();
 
-  // Start DS18B20 in non-blocking mode and trigger first conversion
   waterSensor.begin();
   waterSensor.setWaitForConversion(false);
   waterSensor.requestTemperatures();
@@ -177,11 +235,11 @@ void setup() {
   pinMode(echoPin, INPUT);
 
   fan_pwm_init();
+  fan_tach_init();
 
   pinMode(greenLedPin, OUTPUT);
   pinMode(redLedPin, OUTPUT);
 
-  // Initialize baseline knob reading
   int initialRead = analogRead(potPin);
   smoothedPot = initialRead;
   lastPotValue = initialRead;
@@ -195,15 +253,20 @@ void setup() {
   display.println(F("System Ready..."));
   display.display();
 
-  // Sequential LED self-test on boot (Green D4 -> Red D5)
   digitalWrite(greenLedPin, HIGH); delay(200); digitalWrite(greenLedPin, LOW);
   digitalWrite(redLedPin, HIGH);   delay(200); digitalWrite(redLedPin, LOW);
   delay(900);
+
+  lastRPMUpdate = millis();
 }
 
 void loop() {
   unsigned long now = millis();
   bool forceDisplayUpdate = false;
+
+  if (fan_rpm_update()) {
+    forceDisplayUpdate = true;
+  }
 
   // 1. Debounced Button Check (Short Press = Next Screen | Hold 1.5s = Standby)
   bool reading = digitalRead(buttonPin);
@@ -241,10 +304,10 @@ void loop() {
 
     if (isStandby) {
       currentFanPWM = 0;
+      fanRPM = 0;
       fan_pwm_set(0);
       knobPendingChirp = false;
 
-      // Turn off all status LEDs in Standby
       digitalWrite(greenLedPin, LOW);
       digitalWrite(redLedPin, LOW);
 
@@ -258,6 +321,10 @@ void loop() {
       delay(700);
       display.ssd1306_command(SSD1306_DISPLAYOFF);
     } else {
+      lastRPMUpdate = now;
+      noInterrupts();
+      tach_pulses = 0;
+      interrupts();
       display.ssd1306_command(SSD1306_DISPLAYON);
       tone(passiveBuzzer, 2500, 150);
       forceDisplayUpdate = true;
@@ -302,7 +369,6 @@ void loop() {
   if (now - lastSensorUpdate >= sensorInterval) {
     lastSensorUpdate = now;
 
-    // Read Room Temp & Humidity
     float h = dht.readHumidity();
     float t = dht.readTemperature();
     if (!isnan(h) && !isnan(t)) {
@@ -310,7 +376,6 @@ void loop() {
       currentTemperature = t;
     }
 
-    // Read Water Temp from DS18B20, then trigger next background conversion
     float wt = waterSensor.getTempCByIndex(0);
     if (wt != DEVICE_DISCONNECTED_C && wt > -50.0 && wt < 125.0) {
       currentWaterTemp = wt;
@@ -319,9 +384,15 @@ void loop() {
     }
     waterSensor.requestTemperatures();
 
-    // Read HC-SR04 Ultrasonic Distance
+    // Read HC-SR04 Ultrasonic Distance with 1 cm refill hysteresis
     currentDistanceCm = readUltrasonicCm();
-    lowWaterAlert = (currentDistanceCm > 0.0 && currentDistanceCm > lowWaterThresholdCm);
+    if (currentDistanceCm > 0.0) {
+      if (currentDistanceCm > lowWaterThresholdCm) {
+        lowWaterAlert = true;
+      } else if (currentDistanceCm <= refillClearThresholdCm) {
+        lowWaterAlert = false;
+      }
+    }
 
     // Buzz immediately on OK -> LOW, then repeat every 5 seconds
     if (lowWaterAlert) {
@@ -346,7 +417,6 @@ void loop() {
     }
     fan_pwm_set(currentFanPWM);
 
-    // Update Status LEDs
     bool fanRunning = (currentFanPWM > 0);
     digitalWrite(greenLedPin, fanRunning ? HIGH : LOW);
     digitalWrite(redLedPin, lowWaterAlert ? HIGH : LOW);
@@ -406,6 +476,9 @@ void renderOLED() {
     display.print(F("Fan PWM:   "));
     display.print(currentFanPWM);
     display.println(F(" / 255"));
+
+    display.print(F("Fan RPM:   "));
+    display.println(fanRPM);
 
     display.print(F("Knob ADC:  "));
     display.println(lastPotValue);
