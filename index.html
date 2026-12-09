@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Smart Humidifier — USB  Dashboard</title>
+  <link rel="stylesheet" href="style.css" />
+  <script src="script.js"></script>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>Smart Evaporative Humidifier</h1>
+        <div class="subtitle">Arduino MKR WiFi 1010 (SAMD21) &bull; Live USB Serial Telemetry (9600 Baud)</div>
+      </div>
+      <div class="btn-group">
+        <button class="btn-connect" id="connectBtn">Connect USB</button>
+        <button class="btn-disconnect" id="disconnectBtn" disabled>Disconnect</button>
+        <button class="btn-demo" id="demoBtn">Demo Preview</button>
+      </div>
+    </header>
+
+    <div class="banner warn" id="browserWarn">
+      Web Serial is not supported in this browser. Open <strong>dashboard.html</strong> in <strong>Google Chrome</strong> (or Edge) on your MacBook to connect over USB.
+    </div>
+
+    <div class="banner danger" id="lowWaterBanner">
+      LOW WATER ALERT (&gt; 12.0 cm) — Red LED (D5) Active
+    </div>
+
+    <div class="status-bar">
+      <div class="status-left">
+        <span class="dot" id="statusDot"></span>
+        <span id="statusText">Disconnected — Close Arduino Serial Monitor, then click Connect USB</span>
+      </div>
+      <div>Last packet: <strong id="lastTime">--:--:--</strong></div>
+    </div>
+
+    <main class="grid">
+      <!-- 1. Room Humidity -->
+      <section class="card">
+        <div class="card-top">
+          <span class="card-title">Room Humidity</span>
+          <span class="pin">DHT11 &bull; D0</span>
+        </div>
+        <div class="big-row">
+          <span class="big-val" id="humVal">--.-</span>
+          <span class="unit">% RH</span>
+        </div>
+        <div class="track"><div class="fill fill-hum" id="humBar"></div></div>
+        <div class="meta">
+          <span>Target: <strong id="targetVal">-- %</strong></span>
+          <span>Gap: <strong id="gapVal">-- %</strong></span>
+        </div>
+      </section>
+
+      <!-- 2. Room & Water Temperature -->
+      <section class="card">
+        <div class="card-top">
+          <span class="card-title">Air &amp; Water Temp</span>
+          <span class="pin">D0 / D2</span>
+        </div>
+        <div class="big-row">
+          <span class="big-val" id="tempVal">--.-</span>
+          <span class="unit">&deg;C Air</span>
+        </div>
+        <div class="meta temp-meta">
+          <span>Water (DS18B20): <strong id="wTempVal">--.- &deg;C</strong></span>
+          <span>&Delta;T: <strong id="deltaTVal">--.- &deg;C</strong></span>
+        </div>
+      </section>
+
+      <!-- 3. Tank Water Level -->
+      <section class="card">
+        <div class="card-top">
+          <span class="card-title">Reservoir Level</span>
+          <span class="pin">HC-SR04 &bull; D7/D9</span>
+        </div>
+        <div class="tank-wrap">
+          <div class="tank-box"><div class="tank-level" id="tankFill"></div></div>
+          <div>
+            <div class="big-row">
+              <span class="big-val" id="wPctVal">--</span>
+              <span class="unit">%</span>
+            </div>
+            <div class="tank-details">
+              <div>Distance: <strong id="distVal">--.- cm</strong></div>
+              <div>State: <strong id="waterStateVal">--</strong></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. Fan PWM & Tachometer -->
+      <section class="card span-2">
+        <div class="card-top">
+          <span class="card-title">Delta Fan Status</span>
+          <span class="pin">PWM: A4 &bull; Tach: D8</span>
+        </div>
+        <div class="fan-split">
+          <div>
+            <div class="big-row">
+              <span class="big-val" id="pwmVal">0</span>
+              <span class="unit">/ 255 (<span id="pwmPctVal">0%</span>)</span>
+            </div>
+            <div class="track"><div class="fill fill-fan" id="pwmBar"></div></div>
+          </div>
+          <div>
+            <div class="big-row">
+              <span class="big-val" id="rpmVal">0</span>
+              <span class="unit">RPM</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 5. Hardware LED Status -->
+      <section class="card">
+        <div class="card-top">
+          <span class="card-title">Alert Indicators</span>
+          <span class="pin">D4 / D5</span>
+        </div>
+        <div class="led-list">
+          <div class="led-item">
+            <div class="led-left"><span class="led green" id="greenLed"></span> Indicator: Fan Running</div>
+            <strong id="greenState">OFF</strong>
+          </div>
+          <div class="led-item">
+            <div class="led-left"><span class="led red" id="redLed"></span> Warning:Low Water Level</div>
+            <strong id="redState">OFF</strong>
+          </div>
+        </div>
+      </section>
+
+      <!-- 6. Live Humidity History Chart -->
+      <section class="card span-3">
+        <div class="card-top">
+          <span class="card-title">Live Humidity Graph (Last 60 Samples)</span>
+          <span class="pin">1 Hz Stream</span>
+        </div>
+        <canvas id="trendCanvas" width="980" height="130"></canvas>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    const connectBtn = document.getElementById("connectBtn");
+    const disconnectBtn = document.getElementById("disconnectBtn");
+    const demoBtn = document.getElementById("demoBtn");
+    const statusDot = document.getElementById("statusDot");
+    const statusText = document.getElementById("statusText");
+
+    if (!("serial" in navigator)) {
+      document.getElementById("browserWarn").style.display = "block";
+      connectBtn.disabled = true;
+    }
+
+    let port = null;
+    let reader = null;
+    let readableStreamClosed = null;
+    let keepReading = false;
+    let demoInterval = null;
+    let demoTick = 0;
+
+    const historyHum = [];
+    const historyTarget = [];
+    const maxPoints = 60;
+
+    function drawChart() {
+      const canvas = document.getElementById("trendCanvas");
+      const ctx = canvas.getContext("2d");
+      const w = canvas.width;
+      const h = canvas.height;
+      ctx.clearRect(0, 0, w, h);
+
+      ctx.strokeStyle = "#263452";
+      ctx.lineWidth = 1;
+      [20, 40, 60, 80].forEach((pct) => {
+        const y = h - (pct / 100) * h;
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(w, y);
+        ctx.stroke();
+      });
+
+      if (historyHum.length < 2) return;
+
+      const plotLine = (arr, color, dash = []) => {
+        ctx.save();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 2.5;
+        ctx.setLineDash(dash);
+        ctx.beginPath();
+        arr.forEach((val, idx) => {
+          const x = (idx / (maxPoints - 1)) * w;
+          const y = h - (Math.min(100, Math.max(0, val)) / 100) * h;
+          if (idx === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        });
+        ctx.stroke();
+        ctx.restore();
+      };
+
+      plotLine(historyTarget, "#f59e0b", [6, 5]);
+      plotLine(historyHum, "#38bdf8");
+    }
+
+    function updateUI(d) {
+      document.getElementById("lastTime").textContent = new Date().toLocaleTimeString();
+
+      document.getElementById("humVal").textContent = d.hum.toFixed(1);
+      document.getElementById("humBar").style.width = Math.min(100, Math.max(0, d.hum)) + "%";
+      document.getElementById("targetVal").textContent = d.target + " %";
+      const gap = d.target - d.hum;
+      document.getElementById("gapVal").textContent = (gap > 0 ? "+" : "") + gap.toFixed(1) + " %";
+
+      document.getElementById("tempVal").textContent = d.temp.toFixed(1);
+      if (d.wTemp <= -100) {
+        document.getElementById("wTempVal").textContent = "--.- °C";
+        document.getElementById("deltaTVal").textContent = "--.- °C";
+      } else {
+        document.getElementById("wTempVal").textContent = d.wTemp.toFixed(1) + " °C";
+        document.getElementById("deltaTVal").textContent = (d.temp - d.wTemp).toFixed(1) + " °C";
+      }
+
+      const validTank = d.wPct >= 0 && d.dist >= 0;
+      document.getElementById("wPctVal").textContent = validTank ? d.wPct : "--";
+      document.getElementById("distVal").textContent = validTank ? d.dist.toFixed(1) + " cm" : "--.- cm";
+      document.getElementById("waterStateVal").textContent = d.low ? "LOW" : "OK";
+
+      const tankFill = document.getElementById("tankFill");
+      tankFill.style.height = validTank ? d.wPct + "%" : "0%";
+      tankFill.classList.toggle("low", Boolean(d.low));
+      document.getElementById("lowWaterBanner").style.display = d.low ? "block" : "none";
+
+      const pwmPct = Math.round((d.pwm / 255) * 100);
+      document.getElementById("pwmVal").textContent = d.pwm;
+      document.getElementById("pwmPctVal").textContent = pwmPct + "%";
+      document.getElementById("pwmBar").style.width = pwmPct + "%";
+      document.getElementById("rpmVal").textContent = d.rpm;
+
+      const greenOn = d.pwm > 0;
+      const redOn = Boolean(d.low);
+      document.getElementById("greenLed").classList.toggle("on", greenOn);
+      document.getElementById("greenState").textContent = greenOn ? "ON" : "OFF";
+      document.getElementById("redLed").classList.toggle("on", redOn);
+      document.getElementById("redState").textContent = redOn ? "ON" : "OFF";
+
+      historyHum.push(d.hum);
+      historyTarget.push(d.target);
+      if (historyHum.length > maxPoints) historyHum.shift();
+      if (historyTarget.length > maxPoints) historyTarget.shift();
+      drawChart();
+    }
+
+    function stopDemo() {
+      if (demoInterval) {
+        clearInterval(demoInterval);
+        demoInterval = null;
+      }
+    }
+
+    connectBtn.addEventListener("click", async () => {
+      stopDemo();
+      try {
+        port = await navigator.serial.requestPort();
+        await port.open({ baudRate: 9600 });
+
+        keepReading = true;
+        connectBtn.disabled = true;
+        disconnectBtn.disabled = false;
+        statusDot.className = "dot live";
+        statusText.textContent = "Connected via USB Serial (9600 baud)";
+
+        const decoder = new TextDecoderStream();
+        readableStreamClosed = port.readable.pipeTo(decoder.writable);
+        reader = decoder.readable.getReader();
+
+        let buffer = "";
+        while (keepReading) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += value;
+          const lines = buffer.split("\n");
+          buffer = lines.pop();
+
+          for (const line of lines) {
+            const clean = line.trim();
+            if (!clean.startsWith("{")) continue;
+            try {
+              updateUI(JSON.parse(clean));
+            } catch (_) {}
+          }
+        }
+      } catch (err) {
+        statusDot.className = "dot err";
+        statusText.textContent = "Could not open port — make sure Arduino Serial Monitor is closed";
+        connectBtn.disabled = false;
+        disconnectBtn.disabled = true;
+      }
+    });
+
+    disconnectBtn.addEventListener("click", async () => {
+      keepReading = false;
+      try {
+        if (reader) {
+          await reader.cancel();
+          await readableStreamClosed.catch(() => {});
+          reader = null;
+        }
+        if (port) {
+          await port.close();
+          port = null;
+        }
+      } catch (_) {}
+      connectBtn.disabled = false;
+      disconnectBtn.disabled = true;
+      statusDot.className = "dot";
+      statusText.textContent = "Disconnected — Serial port released";
+    });
+
+    demoBtn.addEventListener("click", () => {
+      if (port) return;
+      stopDemo();
+      statusDot.className = "dot demo";
+      statusText.textContent = "Demo Preview Active (Simulated Sensor Stream)";
+      demoInterval = setInterval(() => {
+        demoTick++;
+        const target = 52;
+        const hum = 43.5 + Math.sin(demoTick * 0.2) * 3.2;
+        const pwm = hum < target ? Math.min(255, Math.max(100, Math.round(((target - hum) / 40) * 155 + 100))) : 0;
+        updateUI({
+          hum: hum,
+          temp: 22.6,
+          target: target,
+          wTemp: 19.2,
+          dist: 6.8,
+          wPct: 71,
+          low: 0,
+          pwm: pwm,
+          rpm: pwm > 0 ? Math.round((pwm / 255) * 5600) : 0
+        });
+      }, 1000);
+    });
+  </script>
+</body>
+</html>
