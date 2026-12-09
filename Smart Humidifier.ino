@@ -1,4 +1,4 @@
-// Version 1.6.1 (20kHz Fan PWM + Bare-Metal D8 Tachometer + Tank % + USB Dashboard)
+// Version 1.8 
 #include <Wire.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
@@ -46,7 +46,9 @@ const int greenLedPin = 4;     // D4 (PB10) - PWM fan actively running
 const int redLedPin = 5;       // D5 (PB11) - Low water warning (HC-SR04)
 
 // --- WATER LEVEL CONFIG ---
-const float lowWaterThresholdCm = 12.0;    // Trigger low-water alert if distance > 12.0 cm
+const float emptyTankDistanceCm    = 14.3; // Distance at 0% water (empty tank)
+const float fullTankDistanceCm     = 3.0;  // Distance at 100% water (max fill line)
+const float lowWaterThresholdCm    = 12.0; // Trigger low-water alert if distance > 12.0 cm
 const float refillClearThresholdCm = 11.0; // Clear alert once refilled <= 11.0 cm (1 cm hysteresis)
 
 // Stop Fan on Low Water:
@@ -223,8 +225,9 @@ int getWaterPercent(float distCm) {
   if (distCm < 0.0f) {
     return -1;
   }
-  // Maps 16.0 cm (empty tank floor) -> 0% and 3.0 cm (max fill line) -> 100%
-  int pct = map((int)round(distCm * 10.0f), 160, 30, 0, 100);
+  int emptyTenths = (int)round(emptyTankDistanceCm * 10.0f);
+  int fullTenths  = (int)round(fullTankDistanceCm * 10.0f);
+  int pct = map((int)round(distCm * 10.0f), emptyTenths, fullTenths, 0, 100);
   return constrain(pct, 0, 100);
 }
 
