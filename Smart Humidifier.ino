@@ -1,4 +1,4 @@
-// Version 1.6 (20kHz Fan PWM + Bare-Metal D8 Tachometer + HC-SR04 Cutoff)
+// Version 1.6.1 (20kHz Fan PWM + Bare-Metal D8 Tachometer + Tank % + USB Dashboard)
 #include <Wire.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
@@ -48,7 +48,11 @@ const int redLedPin = 5;       // D5 (PB11) - Low water warning (HC-SR04)
 // --- WATER LEVEL CONFIG ---
 const float lowWaterThresholdCm = 12.0;    // Trigger low-water alert if distance > 12.0 cm
 const float refillClearThresholdCm = 11.0; // Clear alert once refilled <= 11.0 cm (1 cm hysteresis)
-const bool stopFanOnLowWater = false;       // Automatically stop fan when tank water is low
+
+// Stop Fan on Low Water:
+//   false = allow fan & D4 green LED to keep running even when water is low
+//   true  = automatically stop fan (PWM = 0) & turn off D4 green LED when water is low
+const bool stopFanOnLowWater = false;
 
 // --- UI SCREEN & STANDBY STATE ---
 int currentScreen = 0;
@@ -195,7 +199,7 @@ bool fan_rpm_update(void) {
   return false;
 }
 
-// --- HC-SR04 DISTANCE HELPER ---
+// --- HC-SR04 DISTANCE & PERCENTAGE HELPERS ---
 float readUltrasonicCm() {
   digitalWrite(trigPin, LOW);
   delayMicroseconds(2);
@@ -213,6 +217,15 @@ float readUltrasonicCm() {
     return -1.0;
   }
   return distanceCm;
+}
+
+int getWaterPercent(float distCm) {
+  if (distCm < 0.0f) {
+    return -1;
+  }
+  // Maps 16.0 cm (empty tank floor) -> 0% and 3.0 cm (max fill line) -> 100%
+  int pct = map((int)round(distCm * 10.0f), 160, 30, 0, 100);
+  return constrain(pct, 0, 100);
 }
 
 void setup() {
@@ -263,6 +276,7 @@ void setup() {
 void loop() {
   unsigned long now = millis();
   bool forceDisplayUpdate = false;
+  bool sensorTick = false;
 
   if (fan_rpm_update()) {
     forceDisplayUpdate = true;
@@ -361,13 +375,12 @@ void loop() {
   if (knobPendingChirp && (now - lastKnobMoveTime >= knobSettleDelay)) {
     knobPendingChirp = false;
     tone(passiveBuzzer, 5000, 100);
-    Serial.print(F("Humidity set to: "));
-    Serial.println(lastTargetHumidity);
   }
 
-  // 4. Periodic DHT11, DS18B20 & HC-SR04 Read
+  // 4. Periodic DHT11, DS18B20 & HC-SR04 Read (every 1s)
   if (now - lastSensorUpdate >= sensorInterval) {
     lastSensorUpdate = now;
+    sensorTick = true;
 
     float h = dht.readHumidity();
     float t = dht.readTemperature();
@@ -406,7 +419,7 @@ void loop() {
     forceDisplayUpdate = true;
   }
 
-  // 5. Update Fan PWM, Status LEDs & Active OLED Page
+  // 5. Update Fan PWM, Status LEDs, OLED & 1 Hz USB Dashboard Stream
   if (forceDisplayUpdate) {
     currentFanPWM = 0;
     bool allowFan = !(stopFanOnLowWater && lowWaterAlert);
@@ -422,6 +435,20 @@ void loop() {
     digitalWrite(redLedPin, lowWaterAlert ? HIGH : LOW);
 
     renderOLED();
+
+    if (sensorTick) {
+      int waterPct = getWaterPercent(currentDistanceCm);
+      Serial.print(F("{\"hum\":"));    Serial.print(currentHumidity, 1);
+      Serial.print(F(",\"temp\":"));   Serial.print(currentTemperature, 1);
+      Serial.print(F(",\"target\":")); Serial.print(lastTargetHumidity);
+      Serial.print(F(",\"wTemp\":"));  Serial.print(currentWaterTemp, 1);
+      Serial.print(F(",\"dist\":"));   Serial.print(currentDistanceCm, 1);
+      Serial.print(F(",\"wPct\":"));   Serial.print(waterPct);
+      Serial.print(F(",\"low\":"));    Serial.print(lowWaterAlert ? 1 : 0);
+      Serial.print(F(",\"pwm\":"));    Serial.print(currentFanPWM);
+      Serial.print(F(",\"rpm\":"));    Serial.print(fanRPM);
+      Serial.println(F("}"));
+    }
   }
 }
 
@@ -450,15 +477,25 @@ void renderOLED() {
 
   } else if (currentScreen == 1) {
     // --- PAGE 2: TANK SENSORS ---
+    int waterPct = getWaterPercent(currentDistanceCm);
+
     display.println(F("TANK SENSORS    [2/3]"));
     display.println(F("---------------------"));
-    display.print(F("Dist: "));
+    display.print(F("Water Lvl: "));
+    if (waterPct < 0) {
+      display.println(F("-- %"));
+    } else {
+      display.print(waterPct);
+      display.print(F("% "));
+      display.println(lowWaterAlert ? F("[LOW]") : F("[OK]"));
+    }
+
+    display.print(F("Dist:      "));
     if (currentDistanceCm < 0) {
       display.println(F("--.- cm"));
     } else {
       display.print(currentDistanceCm, 1);
-      display.print(F(" cm "));
-      display.println(lowWaterAlert ? F("[LOW]") : F("[OK]"));
+      display.println(F(" cm"));
     }
 
     display.print(F("Water Tmp: "));
