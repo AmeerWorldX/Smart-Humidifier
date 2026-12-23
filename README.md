@@ -5,7 +5,7 @@ Cyber Physical Systems (`TX00FL84-3002`) — Metropolia University of Applied Sc
 
 ## Overview
 
-Draws water into a wick filter and uses a PWM-controlled fan to evaporate moisture without heavy mist or mineral residue. All sensing, control, safety checks, and telemetry run offline—no Wi-Fi or cloud required.
+Draws water into a wick filter and uses a PWM-controlled fan to evaporate moisture without heavy mist or mineral residue. All sensing, control, safety checks, and telemetry run offline (no Wi-Fi or cloud required).
 
 ## Key Features
 
