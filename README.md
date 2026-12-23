@@ -43,4 +43,4 @@ Hardware CPU sleep, unused peripheral clock gating, interrupt-driven wake-up, an
 
 ## Authors
 
-- **Amir Jasim** (`2537224`)
+- **Amir Jasim** 
